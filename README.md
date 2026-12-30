@@ -18,6 +18,18 @@ The program is written to `target/release/tapo-scenes.exe`.
     tapo-scenes scenes                    list saved scenes
     tapo-scenes logout                    forget the saved login
 
+## Saving
+
+A scene holds on/off, brightness, and either colour or white temperature. It does not hold light effects;
+`save` warns about a bulb that is running one. `save` writes nothing if a bulb reports a state that could not
+be applied again, and names that bulb.
+
+## Test
+
+    cargo test
+
+The tests need no bulbs, network or saved login.
+
 ## Notes
 
 - Windows only as written: the TP-Link login is kept in Windows Credential Manager.

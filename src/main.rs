@@ -4,10 +4,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use futures::future::join_all;
-use serde::{Deserialize, Serialize};
 use tapo::{ApiClient, ColorLightHandler, DiscoveryResult, StreamExt};
 
 mod login;
+mod scene;
+
+use scene::{BulbState, Command};
 
 const TIMEOUT_SECONDS: u64 = 10;
 
@@ -22,34 +24,11 @@ const USAGE: &str = "Usage:
 Names after <scene> limit it to bulbs whose name contains one of them,
 for example: tapo-scenes save living-relax \"living\"";
 
-#[derive(Serialize, Deserialize, Clone)]
-struct BulbState {
-    device_id: String,
-    name: String,
-    on: bool,
-    brightness: u8,
-    hue: Option<u16>,
-    saturation: Option<u16>,
-    color_temp: u16,
-}
-
-impl BulbState {
-    fn describe(&self) -> String {
-        if !self.on {
-            return "off".into();
-        }
-        let colour = match (self.color_temp, self.hue, self.saturation) {
-            (0, Some(h), Some(s)) => format!("hue {h}, saturation {s}%"),
-            (k, _, _) => format!("white {k}K"),
-        };
-        format!("on, {}%, {colour}", self.brightness)
-    }
-}
-
 struct Bulb {
     handler: ColorLightHandler,
     state: BulbState,
     firmware: String,
+    light_effect: bool,
 }
 
 fn target() -> String {
@@ -60,15 +39,6 @@ fn target() -> String {
 fn scene_dir() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     Ok(exe.parent().context("program has no folder")?.join("scenes"))
-}
-
-fn scene_path(name: &str) -> Result<PathBuf> {
-    let valid = !name.is_empty()
-        && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
-    if !valid {
-        bail!("Scene names can use letters, numbers, - and _ only.");
-    }
-    Ok(scene_dir()?.join(format!("{}.json", name.to_lowercase())))
 }
 
 async fn find() -> Result<()> {
@@ -118,6 +88,7 @@ async fn bulbs() -> Result<Vec<Bulb>> {
                             color_temp: info.color_temp,
                         },
                         firmware: info.fw_ver,
+                        light_effect: info.dynamic_light_effect_enable == Some(true),
                         handler,
                     }),
                     Err(e) => {
@@ -159,23 +130,19 @@ async fn list() -> Result<()> {
 }
 
 async fn save(scene: &str, filters: &[String]) -> Result<()> {
-    let path = scene_path(scene)?;
-    let filters: Vec<String> = filters.iter().map(|f| f.to_lowercase()).collect();
-    let states: Vec<BulbState> = bulbs()
+    let path = scene::path(&scene_dir()?, scene)?;
+    let selected: Vec<Bulb> = bulbs()
         .await?
         .into_iter()
-        .map(|b| b.state)
-        .filter(|s| {
-            let name = s.name.to_lowercase();
-            filters.is_empty() || filters.iter().any(|f| name.contains(f))
-        })
+        .filter(|b| scene::name_matches(&b.state.name, filters))
         .collect();
 
-    if states.is_empty() {
+    if selected.is_empty() {
         bail!("No matching bulbs, so nothing was saved.");
     }
-    std::fs::create_dir_all(scene_dir()?)?;
-    std::fs::write(&path, serde_json::to_string_pretty(&states)?)?;
+    check_replayable(&selected)?;
+    let states: Vec<BulbState> = selected.into_iter().map(|b| b.state).collect();
+    scene::store(&path, &states)?;
     for s in &states {
         println!("  {:<18} {}", s.name, s.describe());
     }
@@ -183,25 +150,48 @@ async fn save(scene: &str, filters: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn apply(handler: &ColorLightHandler, state: &BulbState) -> Result<()> {
-    if !state.on {
-        handler.off().await?;
-        return Ok(());
+/// Refuses states `run` could not apply, and warns about what a scene cannot hold.
+fn check_replayable(bulbs: &[Bulb]) -> Result<()> {
+    let mut rejected = 0;
+    for bulb in bulbs {
+        let name = &bulb.state.name;
+        if bulb.light_effect {
+            eprintln!("  warning: {name} is running a light effect, which a scene does not store.");
+        }
+        if let Err(e) = bulb.state.command() {
+            eprintln!("  {name}: cannot be replayed: {e}");
+            rejected += 1;
+        }
     }
-    let change = handler.set().on().brightness(state.brightness);
-    let change = match (state.color_temp, state.hue, state.saturation) {
-        (0, Some(hue), Some(saturation)) => change.hue_saturation(hue, u8::try_from(saturation)?),
-        (kelvin, _, _) => change.color_temperature(kelvin),
-    };
-    change.send(handler).await?;
+    if rejected > 0 {
+        bail!("Nothing was saved. Change those bulbs in the Tapo app and save again.");
+    }
+    Ok(())
+}
+
+async fn apply(handler: &ColorLightHandler, state: &BulbState) -> Result<()> {
+    match state.command()? {
+        Command::Off => handler.off().await?,
+        Command::HueSaturation {
+            brightness,
+            hue,
+            saturation,
+        } => {
+            let change = handler.set().on().brightness(brightness);
+            change.hue_saturation(hue, saturation).send(handler).await?;
+        }
+        Command::White { brightness, kelvin } => {
+            let change = handler.set().on().brightness(brightness);
+            change.color_temperature(kelvin).send(handler).await?;
+        }
+    }
     Ok(())
 }
 
 async fn run(scene: &str) -> Result<()> {
-    let path = scene_path(scene)?;
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("No saved scene called '{scene}'."))?;
-    let states: Vec<BulbState> = serde_json::from_str(&text)?;
+    let path = scene::path(&scene_dir()?, scene)?;
+    let states =
+        scene::load(&path)?.with_context(|| format!("No saved scene called '{scene}'."))?;
     let bulbs = bulbs().await?;
 
     let results = join_all(states.iter().map(|state| {
@@ -230,14 +220,12 @@ async fn run(scene: &str) -> Result<()> {
 }
 
 fn scenes() -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(scene_dir()?) else {
+    let names = scene::names(&scene_dir()?)?;
+    if names.is_empty() {
         println!("No scenes saved yet.");
-        return Ok(());
-    };
-    for entry in entries {
-        if let Some(name) = entry?.path().file_stem() {
-            println!("  {}", name.to_string_lossy());
-        }
+    }
+    for name in names {
+        println!("  {name}");
     }
     Ok(())
 }
