@@ -16,13 +16,17 @@ const TIMEOUT_SECONDS: u64 = 10;
 const USAGE: &str = "Usage:
   tapo-scenes find                      find devices (no login needed)
   tapo-scenes list                      show each bulb's current settings
-  tapo-scenes save <scene> [name ...]   save current settings as a scene
+  tapo-scenes save <scene> [name ...] [--force]
+                                        save current settings as a scene
   tapo-scenes run <scene>               apply a saved scene
   tapo-scenes scenes                    list saved scenes
   tapo-scenes logout                    forget the saved login
 
 Names after <scene> limit it to bulbs whose name contains one of them,
-for example: tapo-scenes save living-relax \"living\"";
+for example: tapo-scenes save living-relax \"living\"
+
+save writes nothing if a device could not be read, a name matches no bulb, or
+an existing scene would lose a bulb. --force saves anyway.";
 
 struct Bulb {
     handler: ColorLightHandler,
@@ -64,7 +68,13 @@ async fn find() -> Result<()> {
     Ok(())
 }
 
-async fn bulbs() -> Result<Vec<Bulb>> {
+/// What a search found: the colour bulbs, and how many devices could not be read.
+struct Scan {
+    bulbs: Vec<Bulb>,
+    failures: usize,
+}
+
+async fn scan() -> Result<Scan> {
     let (login, source) = login::get()?;
     println!("Searching for bulbs...");
     let mut stream = ApiClient::new(login.email.clone(), login.password.clone())
@@ -119,20 +129,30 @@ async fn bulbs() -> Result<Vec<Bulb>> {
         }
         _ => {}
     }
-    Ok(bulbs)
+    Ok(Scan { bulbs, failures })
 }
 
 async fn list() -> Result<()> {
-    for bulb in bulbs().await? {
+    for bulb in scan().await?.bulbs {
         println!("  {:<18} {}  [firmware {}]", bulb.state.name, bulb.state.describe(), bulb.firmware);
     }
     Ok(())
 }
 
-async fn save(scene: &str, filters: &[String]) -> Result<()> {
+async fn save(scene: &str, filters: &[String], force: bool) -> Result<()> {
     let path = scene::path(&scene_dir()?, scene)?;
-    let selected: Vec<Bulb> = bulbs()
-        .await?
+    // Read the old scene first, so a damaged one is reported before the search.
+    let old = if force {
+        Vec::new()
+    } else {
+        scene::load(&path)
+            .context("cannot check the existing scene; --force replaces it")?
+            .unwrap_or_default()
+    };
+    let Scan { bulbs, failures } = scan().await?;
+    let names: Vec<&str> = bulbs.iter().map(|b| b.state.name.as_str()).collect();
+    let unmatched = scene::unmatched_filters(filters, &names);
+    let selected: Vec<Bulb> = bulbs
         .into_iter()
         .filter(|b| scene::name_matches(&b.state.name, filters))
         .collect();
@@ -142,6 +162,13 @@ async fn save(scene: &str, filters: &[String]) -> Result<()> {
     }
     check_replayable(&selected)?;
     let states: Vec<BulbState> = selected.into_iter().map(|b| b.state).collect();
+    let objections = scene::save_objections(&old, &states, failures, &unmatched);
+    for objection in &objections {
+        eprintln!("  {objection}");
+    }
+    if !objections.is_empty() && !force {
+        bail!("Nothing was saved. Fix the above, or add --force to save anyway.");
+    }
     scene::store(&path, &states)?;
     for s in &states {
         println!("  {:<18} {}", s.name, s.describe());
@@ -192,7 +219,7 @@ async fn run(scene: &str) -> Result<()> {
     let path = scene::path(&scene_dir()?, scene)?;
     let states =
         scene::load(&path)?.with_context(|| format!("No saved scene called '{scene}'."))?;
-    let bulbs = bulbs().await?;
+    let bulbs = scan().await?.bulbs;
 
     let results = join_all(states.iter().map(|state| {
         let bulb = bulbs.iter().find(|b| b.state.device_id == state.device_id);
@@ -236,7 +263,13 @@ async fn main() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["find"] => find().await,
         ["list"] => list().await,
-        ["save", scene, ..] => save(scene, &args[2..]).await,
+        ["save", rest @ ..] if rest.iter().any(|a| *a != "--force") => {
+            let force = rest.contains(&"--force");
+            let mut words = rest.iter().filter(|a| **a != "--force");
+            let scene = words.next().context("save needs a scene name")?;
+            let filters: Vec<String> = words.map(ToString::to_string).collect();
+            save(scene, &filters, force).await
+        }
         ["run", scene] => run(scene).await,
         ["scenes"] => scenes(),
         ["logout"] => {

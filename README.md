@@ -13,7 +13,8 @@ The program is written to `target/release/tapo-scenes.exe`.
 
     tapo-scenes find                      find devices (no login needed)
     tapo-scenes list                      show each bulb's current settings
-    tapo-scenes save <scene> [name ...]   save current settings as a scene
+    tapo-scenes save <scene> [name ...] [--force]
+                                          save current settings as a scene
     tapo-scenes run <scene>               apply a saved scene
     tapo-scenes scenes                    list saved scenes
     tapo-scenes logout                    forget the saved login
@@ -23,6 +24,16 @@ The program is written to `target/release/tapo-scenes.exe`.
 A scene holds on/off, brightness, and either colour or white temperature. It does not hold light effects;
 `save` warns about a bulb that is running one. `save` writes nothing if a bulb reports a state that could not
 be applied again, and names that bulb.
+
+So that a good scene is not replaced by a partial one, `save` also writes nothing if:
+
+- a device could not be connected to or read,
+- one of the names given matches no bulb, or
+- the scene already exists and the new one would lack one of its bulbs, for example because a bulb
+  did not answer the search. The missing bulbs are listed.
+
+Add `--force` to save anyway, for instance after removing a bulb, or when some other device on the network
+always fails. The new scene is written to a temporary file first, then renamed over the old one.
 
 ## Test
 

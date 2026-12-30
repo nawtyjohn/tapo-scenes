@@ -3,7 +3,7 @@
 //! Nothing here talks to a bulb or to Windows Credential Manager.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -92,6 +92,45 @@ pub fn name_matches(name: &str, filters: &[String]) -> bool {
     filters.is_empty() || filters.iter().any(|f| name.contains(&f.to_lowercase()))
 }
 
+/// The filters that match none of the bulb `names`.
+pub fn unmatched_filters<'a>(filters: &'a [String], names: &[&str]) -> Vec<&'a str> {
+    filters
+        .iter()
+        .filter(|f| {
+            !names
+                .iter()
+                .any(|name| name_matches(name, std::slice::from_ref(f)))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Why `new` should not be saved over `old` (empty if there is no scene yet).
+/// Saving is safe only if this returns nothing.
+pub fn save_objections(
+    old: &[BulbState],
+    new: &[BulbState],
+    failures: usize,
+    unmatched: &[&str],
+) -> Vec<String> {
+    let mut objections = Vec::new();
+    if failures > 0 {
+        objections.push(format!("{failures} device(s) could not be read"));
+    }
+    for filter in unmatched {
+        objections.push(format!("no bulb name contains '{filter}'"));
+    }
+    let lost: Vec<&str> = old
+        .iter()
+        .filter(|o| !new.iter().any(|n| n.device_id == o.device_id))
+        .map(|o| o.name.as_str())
+        .collect();
+    if !lost.is_empty() {
+        objections.push(format!("the saved scene would lose: {}", lost.join(", ")));
+    }
+    objections
+}
+
 /// The file that holds scene `name` in `dir`.
 pub fn path(dir: &Path, name: &str) -> Result<PathBuf> {
     let valid = !name.is_empty()
@@ -118,12 +157,31 @@ pub fn load(path: &Path) -> Result<Option<Vec<BulbState>>> {
         .with_context(|| format!("{} is not a valid scene file", path.display()))
 }
 
+/// Writes a temporary file and renames it over `path`, so that an interrupted
+/// save leaves any earlier scene as it was.
 pub fn store(path: &Path, states: &[BulbState]) -> Result<()> {
     let text = serde_json::to_string_pretty(states)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     }
-    fs::write(path, text).with_context(|| format!("could not write {}", path.display()))
+    let temporary = path.with_extension(format!("{EXTENSION}.tmp"));
+    let written = write_synced(&temporary, text.as_bytes())
+        .with_context(|| format!("could not write {}", temporary.display()))
+        .and_then(|()| {
+            fs::rename(&temporary, path)
+                .with_context(|| format!("could not replace {}", path.display()))
+        });
+    if written.is_err() {
+        // Best effort: the error being returned matters more than this one.
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// The names of the scenes in `dir`, sorted. A missing folder holds none.
@@ -260,6 +318,55 @@ pub(crate) mod tests {
         assert!(name_matches("Living Room 1", &["living".into()]));
         assert!(name_matches("balcony 1", &["hall".into(), "BALC".into()]));
         assert!(!name_matches("Kitchen 1", &["living".into()]));
+    }
+
+    #[test]
+    fn reports_filters_that_match_no_bulb() {
+        let filters = ["living".to_string(), "Hall".to_string()];
+        assert_eq!(unmatched_filters(&filters, &["hall 1"]), ["living"]);
+    }
+
+    #[test]
+    fn a_scene_with_every_old_bulb_may_be_saved() {
+        let old = [bulb("A", "Hall")];
+        let new = [bulb("A", "Hall renamed"), bulb("B", "Kitchen")];
+        assert!(save_objections(&old, &new, 0, &[]).is_empty());
+        assert!(save_objections(&[], &new, 0, &[]).is_empty());
+    }
+
+    #[test]
+    fn losing_a_bulb_a_failed_read_or_an_unused_filter_blocks_a_save() {
+        let old = [bulb("A", "Hall"), bulb("B", "Kitchen")];
+        let new = [bulb("A", "Hall")];
+        assert_eq!(
+            save_objections(&old, &new, 2, &["sofa"]),
+            [
+                "2 device(s) could not be read",
+                "no bulb name contains 'sofa'",
+                "the saved scene would lose: Kitchen",
+            ]
+        );
+    }
+
+    #[test]
+    fn storing_replaces_a_scene_and_leaves_no_temporary_file() {
+        let dir = TempDir::new("replace");
+        let file = dir.0.join("relax.json");
+        store(&file, &[bulb("A", "Hall"), bulb("B", "Kitchen")]).unwrap();
+        store(&file, &[bulb("A", "Hall")]).unwrap();
+        assert_eq!(load(&file).unwrap(), Some(vec![bulb("A", "Hall")]));
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_store_keeps_the_old_scene() {
+        let dir = TempDir::new("failed-store");
+        let file = dir.0.join("relax.json");
+        store(&file, &[bulb("A", "Hall")]).unwrap();
+        // A folder where the temporary file goes makes the write fail.
+        fs::create_dir(dir.0.join("relax.json.tmp")).unwrap();
+        assert!(store(&file, &[bulb("B", "Kitchen")]).is_err());
+        assert_eq!(load(&file).unwrap(), Some(vec![bulb("A", "Hall")]));
     }
 
     #[test]
