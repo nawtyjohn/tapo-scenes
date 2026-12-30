@@ -29,8 +29,10 @@ permissions:
 # One evaluation per PR at a time; each run re-reads live PR state. GitHub replaces a
 # pending run with a newer one, so push (synchronize) runs get their own group and can't
 # be dropped by a comment/label/review run; the script also removes a stale label on any run.
+# A run for an untrusted comment does nothing, so it gets a group of its own (its run id) and
+# cannot replace a pending run that would evaluate.
 concurrency:
-  group: review-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.action == 'synchronize' && 'push' || 'eval' }}
+  group: review-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.action == 'synchronize' && 'push' || 'eval' }}-${{ github.event_name == 'issue_comment' && !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && github.run_id || 'shared' }}
   cancel-in-progress: false
 
 jobs:

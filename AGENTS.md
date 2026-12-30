@@ -39,6 +39,10 @@ re-evaluates at once.
 
 When the scripts or the workflow change, run `node --test .github/scripts/*.test.cjs`: CI does not.
 
+Run `cargo test` and `cargo clippy --all-targets` before a verdict: the gate does not check them.
+
+Do not merge while the status is red.
+
 ### Owner step: allow the trigger
 
 GitHub blocks `pull_request_target` in public repositories unless an Actions event policy allows it.
@@ -48,7 +52,3 @@ schedule do. The repository owner:
 1. Under **Settings**, **Actions**, **Policies**, allows `pull_request_target` for
    `.github/workflows/review-gate.yml` only.
 2. After the workflow is on `main`, pushes to an open PR and confirms that a Review gate run starts.
-
-Run `cargo test` and `cargo clippy --all-targets` before a verdict: the gate does not check them.
-
-Do not merge while the status is red.
