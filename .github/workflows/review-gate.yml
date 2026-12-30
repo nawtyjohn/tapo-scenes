@@ -6,7 +6,7 @@
 # Do not add pull_request_review triggers: they would run the PR's own copy of this file.
 # Public repos block pull_request_target unless an Actions event policy allows this file.
 # The schedule is hourly; it catches resolved review threads,
-# which raise no event. Any PR comment re-evaluates sooner.
+# which raise no event. A PR comment from a trusted account re-evaluates sooner.
 
 name: Review gate
 
@@ -36,7 +36,12 @@ concurrency:
 jobs:
   publish-status:
     name: publish review-gate status
-    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    # Comments from other accounts never change the result, so they must not use up the
+    # 1000 statuses GitHub allows per commit and context.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
