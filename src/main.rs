@@ -9,6 +9,7 @@ use tapo::{ApiClient, ColorLightHandler, DiscoveryResult, StreamExt};
 mod login;
 mod scene;
 
+use login::{FollowUp, PASSWORD_VARIABLE, Source, USERNAME_VARIABLE};
 use scene::{BulbState, Command};
 
 const TIMEOUT_SECONDS: u64 = 10;
@@ -76,6 +77,9 @@ struct Scan {
 
 async fn scan() -> Result<Scan> {
     let (login, source) = login::get()?;
+    if source == Source::Environment {
+        println!("Using the login from {USERNAME_VARIABLE} and {PASSWORD_VARIABLE}.");
+    }
     println!("Searching for bulbs...");
     let mut stream = ApiClient::new(login.email.clone(), login.password.clone())
         .discover_devices(target(), TIMEOUT_SECONDS)
@@ -118,16 +122,26 @@ async fn scan() -> Result<Scan> {
     bulbs.sort_by(|a, b| a.state.name.cmp(&b.state.name));
     println!("Read {} colour bulb(s); {failures} failure(s).", bulbs.len());
 
-    // Only keep a login that has been shown to work.
-    match source {
-        login::Source::Typed if !bulbs.is_empty() => {
-            login::save(&login)?;
-            println!("Login saved in Windows Credential Manager. `tapo-scenes logout` removes it.");
-        }
-        login::Source::Saved if bulbs.is_empty() => {
+    match login::follow_up(source, bulbs.len()) {
+        // Storing the login is a convenience, so failing to must not stop the command.
+        FollowUp::Save => match login::save(&login) {
+            Ok(()) => println!(
+                "Login saved in Windows Credential Manager. `tapo-scenes logout` removes it."
+            ),
+            Err(e) => eprintln!("  warning: {e:#}"),
+        },
+        FollowUp::ExplainNotSaved => println!(
+            "The login was not saved, because no colour bulb was read with it. \
+             You will be asked again next time."
+        ),
+        FollowUp::CheckSaved => {
             println!("If your password has changed, run `tapo-scenes logout` and try again.");
         }
-        _ => {}
+        FollowUp::CheckEnvironment => println!(
+            "Check {USERNAME_VARIABLE} and {PASSWORD_VARIABLE}, which are used instead of \
+             any saved login."
+        ),
+        FollowUp::Nothing => {}
     }
     Ok(Scan { bulbs, failures })
 }
