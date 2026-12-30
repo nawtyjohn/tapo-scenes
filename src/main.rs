@@ -1,33 +1,21 @@
 //! Save the current state of Tapo colour bulbs as a named scene, and replay it.
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use futures::future::join_all;
 use tapo::{ApiClient, ColorLightHandler, DiscoveryResult, StreamExt};
 
+mod cli;
 mod login;
 mod scene;
 
+use cli::Invocation;
 use login::{FollowUp, PASSWORD_VARIABLE, Source, USERNAME_VARIABLE};
 use scene::{BulbState, Command};
 
 const TIMEOUT_SECONDS: u64 = 10;
-
-const USAGE: &str = "Usage:
-  tapo-scenes find                      find devices (no login needed)
-  tapo-scenes list                      show each bulb's current settings
-  tapo-scenes save <scene> [name ...] [--force]
-                                        save current settings as a scene
-  tapo-scenes run <scene>               apply a saved scene
-  tapo-scenes scenes                    list saved scenes
-  tapo-scenes logout                    forget the saved login
-
-Names after <scene> limit it to bulbs whose name contains one of them,
-for example: tapo-scenes save living-relax \"living\"
-
-save writes nothing if a device could not be read, a name matches no bulb, or
-an existing scene would lose a bulb. --force saves anyway.";
 
 struct Bulb {
     handler: ColorLightHandler,
@@ -272,31 +260,31 @@ fn scenes() -> Result<()> {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["find"] => find().await,
-        ["list"] => list().await,
-        ["save", rest @ ..] if rest.iter().any(|a| *a != "--force") => {
-            let force = rest.contains(&"--force");
-            let mut words = rest.iter().filter(|a| **a != "--force");
-            let scene = words.next().context("save needs a scene name")?;
-            let filters: Vec<String> = words.map(ToString::to_string).collect();
-            save(scene, &filters, force).await
-        }
-        ["run", scene] => run(scene).await,
-        ["scenes"] => scenes(),
-        ["logout"] => {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(invocation) = cli::parse(&args) else {
+        eprintln!("{}", cli::USAGE);
+        return Ok(ExitCode::from(2));
+    };
+    match invocation {
+        Invocation::Help => println!("{}", cli::USAGE),
+        Invocation::Find => find().await?,
+        Invocation::List => list().await?,
+        Invocation::Save {
+            scene,
+            filters,
+            force,
+        } => save(&scene, &filters, force).await?,
+        Invocation::Run(scene) => run(&scene).await?,
+        Invocation::Scenes => scenes()?,
+        Invocation::Logout => {
             if login::forget()? {
                 println!("Saved login removed.");
             } else {
                 println!("No saved login.");
             }
-            Ok(())
-        }
-        _ => {
-            println!("{USAGE}");
-            Ok(())
         }
     }
+    Ok(ExitCode::SUCCESS)
 }
