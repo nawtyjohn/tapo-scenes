@@ -19,6 +19,16 @@ The program is written to `target/release/tapo-scenes.exe`.
     tapo-scenes scenes                    list saved scenes
     tapo-scenes logout                    forget the saved login
 
+## Login
+
+The first command that needs the bulbs asks for your TP-Link account email and password. They are saved in
+Windows Credential Manager once a bulb has been read with them; `tapo-scenes logout` removes them.
+
+If `TAPO_USERNAME` and `TAPO_PASSWORD` are both set, they are used instead of the saved login, and are not
+saved. The program says so when it does this. Setting only one of them is an error. An environment variable
+is a much weaker place for a password than Credential Manager, because other programs can read it, so prefer
+the saved login. `logout` does not affect these variables.
+
 ## Saving
 
 A scene holds on/off, brightness, and either colour or white temperature. It does not hold light effects;
@@ -43,7 +53,7 @@ The tests need no bulbs, network or saved login.
 
 ## Notes
 
-- Windows only as written: the TP-Link login is kept in Windows Credential Manager.
+- Windows only as written: the saved login is kept in Windows Credential Manager.
 - Scenes are stored in a `scenes` folder next to the program, and are not committed.
   `cargo clean` removes scenes saved by a program run from `target`.
 - Discovery broadcasts to `192.168.1.255`. Set `TAPO_DISCOVERY_TARGET` for another network.
