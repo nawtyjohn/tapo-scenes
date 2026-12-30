@@ -1,0 +1,4 @@
+/target/
+*.exe
+# Scenes hold your bulb names and device IDs
+/scenes/
