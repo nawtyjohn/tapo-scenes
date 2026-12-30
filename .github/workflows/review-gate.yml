@@ -1,0 +1,54 @@
+# Review gate: publishes the commit status `review-gate` on each PR head.
+# Red until the reviewer's visible verdict for that exact commit; rules in AGENTS.md.
+# Ported from cultpodcasts/RedditPodcastPoster; the scripts in .github/scripts are unchanged copies.
+# Blocks merges only once `review-gate` is a required check on main.
+# Runs from the default branch only (pull_request_target), so a PR cannot change its own result.
+# Do not add pull_request_review triggers: they would run the PR's own copy of this file.
+# Public repos block pull_request_target unless an Actions event policy allows this file.
+# The schedule is hourly; it catches resolved review threads,
+# which raise no event. Any PR comment re-evaluates sooner.
+
+name: Review gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+  # Review verdicts, replies and thread resolution are picked up here (or by the next
+  # pull_request_target / issue_comment run): re-evaluate open PRs.
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: write
+  issues: write
+
+# One evaluation per PR at a time; each run re-reads live PR state. GitHub replaces a
+# pending run with a newer one, so push (synchronize) runs get their own group and can't
+# be dropped by a comment/label/review run; the script also removes a stale label on any run.
+concurrency:
+  group: review-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.action == 'synchronize' && 'push' || 'eval' }}
+  cancel-in-progress: false
+
+jobs:
+  publish-status:
+    name: publish review-gate status
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Publish review-gate status on the PR head SHA
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { run, sweep } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/review-gate.cjs`);
+            await (context.eventName === 'schedule' ? sweep : run)({ github, context, core });
