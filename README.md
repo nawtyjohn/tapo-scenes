@@ -18,6 +18,10 @@ The program is written to `target/release/tapo-scenes.exe`.
     tapo-scenes run <scene>               apply a saved scene
     tapo-scenes scenes                    list saved scenes
     tapo-scenes logout                    forget the saved login
+    tapo-scenes help                      show this text
+
+`help`, `--help`, `-h` or no arguments print this and exit with code 0. An unknown command or wrong
+arguments print it to standard error and exit with code 2. A command that fails exits with code 1.
 
 ## Login
 
@@ -55,6 +59,7 @@ The tests need no bulbs, network or saved login.
 
 - Windows only as written: the saved login is kept in Windows Credential Manager.
 - Scenes are stored in a `scenes` folder next to the program, and are not committed.
-  `cargo clean` removes scenes saved by a program run from `target`.
+  `cargo clean` removes scenes saved by a program run from `target`, and debug and release builds each
+  see their own scenes. Put the program in a folder you can write to.
 - Discovery broadcasts to `192.168.1.255`. Set `TAPO_DISCOVERY_TARGET` for another network.
 - Scenes are separate from Shortcuts in the Tapo app.
