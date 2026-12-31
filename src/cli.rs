@@ -14,7 +14,9 @@ Names after <scene> limit it to bulbs whose name contains one of them,
 for example: tapo-scenes save living-relax \"living\"
 
 save writes nothing if a device could not be read, a name matches no bulb, or
-an existing scene would lose a bulb. --force saves anyway.";
+an existing scene would lose a bulb. --force saves anyway, still listing these.
+
+No other argument may start with -.";
 
 const FORCE: &str = "--force";
 
@@ -33,7 +35,8 @@ pub enum Invocation {
     Logout,
 }
 
-/// Returns `None` for an unknown command or the wrong arguments.
+/// Returns `None` for an unknown command or the wrong arguments, which include
+/// any unexpected argument that looks like an option.
 pub fn parse(args: &[&str]) -> Option<Invocation> {
     Some(match args {
         [] | ["help" | "--help" | "-h"] => Invocation::Help,
@@ -41,6 +44,9 @@ pub fn parse(args: &[&str]) -> Option<Invocation> {
         ["list"] => Invocation::List,
         ["save", rest @ ..] => {
             let words: Vec<&str> = rest.iter().copied().filter(|a| *a != FORCE).collect();
+            if words.iter().any(|word| is_option(word)) {
+                return None;
+            }
             let [scene, names @ ..] = words.as_slice() else {
                 return None;
             };
@@ -50,11 +56,15 @@ pub fn parse(args: &[&str]) -> Option<Invocation> {
                 force: rest.contains(&FORCE),
             }
         }
-        ["run", scene] => Invocation::Run((*scene).to_string()),
+        ["run", scene] if !is_option(scene) => Invocation::Run((*scene).to_string()),
         ["scenes"] => Invocation::Scenes,
         ["logout"] => Invocation::Logout,
         _ => return None,
     })
+}
+
+fn is_option(argument: &str) -> bool {
+    argument.starts_with('-')
 }
 
 #[cfg(test)]
@@ -95,6 +105,33 @@ mod tests {
         assert_eq!(
             parse(&["run", "relax"]),
             Some(Invocation::Run("relax".into()))
+        );
+    }
+
+    #[test]
+    fn other_option_like_arguments_are_rejected() {
+        for args in [
+            &["save", "--help"][..],
+            &["save", "-h"],
+            &["save", "relax", "--forse"],
+            &["save", "relax", "-f"],
+            &["save", "--force", "relax", "--Force"],
+            &["save", "relax", "-"],
+            &["run", "--help"],
+            &["run", "--force"],
+            &["list", "--force"],
+            &["--force"],
+            &["--version"],
+        ] {
+            assert_eq!(parse(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_hyphen_inside_a_name_is_allowed() {
+        assert_eq!(
+            parse(&["run", "living-relax"]),
+            Some(Invocation::Run("living-relax".into()))
         );
     }
 

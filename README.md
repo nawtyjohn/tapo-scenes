@@ -21,7 +21,9 @@ The program is written to `target/release/tapo-scenes.exe`.
     tapo-scenes help                      show this text
 
 `help`, `--help`, `-h` or no arguments print this and exit with code 0. An unknown command or wrong
-arguments print it to standard error and exit with code 2. A command that fails exits with code 1.
+arguments print it to standard error and exit with code 2. Apart from `--force` with `save`, and `--help`
+or `-h` on its own, an argument starting with `-` is a wrong argument, so a scene or bulb name cannot start
+with one. A command that fails exits with code 1.
 
 ## Login
 
@@ -47,7 +49,9 @@ So that a good scene is not replaced by a partial one, `save` also writes nothin
   did not answer the search. The missing bulbs are listed.
 
 Add `--force` to save anyway, for instance after removing a bulb, or when some other device on the network
-always fails. The new scene is written to a temporary file first, then renamed over the old one.
+always fails. It still lists what it would otherwise have stopped for, including the bulbs the old scene
+loses, unless that scene cannot be read. The new scene is written to a temporary file first, then renamed over
+the old one.
 
 ## Test
 

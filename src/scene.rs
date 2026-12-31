@@ -157,6 +157,16 @@ pub fn load(path: &Path) -> Result<Option<Vec<BulbState>>> {
         .with_context(|| format!("{} is not a valid scene file", path.display()))
 }
 
+/// The scene a save to `path` would replace (empty if there is none). With
+/// `force`, a scene that cannot be read or parsed also counts as none.
+pub fn previous(path: &Path, force: bool) -> Result<Vec<BulbState>> {
+    match load(path) {
+        Ok(states) => Ok(states.unwrap_or_default()),
+        Err(_) if force => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Writes a temporary file and renames it over `path`, so that an interrupted
 /// save leaves any earlier scene as it was.
 pub fn store(path: &Path, states: &[BulbState]) -> Result<()> {
@@ -424,6 +434,35 @@ pub(crate) mod tests {
             let error = format!("{:#}", load(&file).unwrap_err());
             assert!(error.contains(name), "{error}");
         }
+    }
+
+    #[test]
+    fn a_forced_save_still_reads_the_scene_it_replaces() {
+        let dir = TempDir::new("forced");
+        let file = dir.0.join("relax.json");
+        store(&file, &[bulb("A", "Hall"), bulb("B", "Kitchen")]).unwrap();
+        for force in [false, true] {
+            let old = previous(&file, force).unwrap();
+            assert_eq!(
+                save_objections(&old, &[bulb("A", "Hall")], 0, &[]),
+                ["the saved scene would lose: Kitchen"]
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_forced_save_ignores_a_damaged_scene() {
+        let dir = TempDir::new("forced-damaged");
+        let file = dir.0.join("relax.json");
+        assert!(previous(&file, false).unwrap().is_empty());
+        fs::write(&file, "[{").unwrap();
+        assert!(previous(&file, false).is_err());
+        assert!(previous(&file, true).unwrap().is_empty());
+        // A folder in place of the file cannot be read at all.
+        let folder = dir.0.join("folder.json");
+        fs::create_dir(&folder).unwrap();
+        assert!(previous(&folder, false).is_err());
+        assert!(previous(&folder, true).unwrap().is_empty());
     }
 
     #[test]
