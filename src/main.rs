@@ -144,13 +144,8 @@ async fn list() -> Result<()> {
 async fn save(scene: &str, filters: &[String], force: bool) -> Result<()> {
     let path = scene::path(&scene_dir()?, scene)?;
     // Read the old scene first, so a damaged one is reported before the search.
-    let old = if force {
-        Vec::new()
-    } else {
-        scene::load(&path)
-            .context("cannot check the existing scene; --force replaces it")?
-            .unwrap_or_default()
-    };
+    let old = scene::previous(&path, force)
+        .context("cannot check the existing scene; --force replaces it")?;
     let Scan { bulbs, failures } = scan().await?;
     let names: Vec<&str> = bulbs.iter().map(|b| b.state.name.as_str()).collect();
     let unmatched = scene::unmatched_filters(filters, &names);

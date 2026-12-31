@@ -1,5 +1,6 @@
 //! The TP-Link login, kept in Windows Credential Manager for this Windows user.
 
+use std::env::VarError;
 use std::io::{self, Write};
 
 use anyhow::{Context, Result, bail};
@@ -72,10 +73,15 @@ pub fn get() -> Result<(Login, Source)> {
 }
 
 fn variable(name: &str) -> Result<Option<String>> {
-    match std::env::var(name) {
+    read_variable(name, std::env::var(name))
+}
+
+/// The error for a value that is not Unicode must not carry it: it may be a password.
+fn read_variable(name: &str, read: Result<String, VarError>) -> Result<Option<String>> {
+    match read {
         Ok(value) => Ok(Some(value)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("could not read {name}")),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => bail!("{name} is not valid Unicode."),
     }
 }
 
@@ -148,6 +154,18 @@ mod tests {
         assert!(environment("", "").unwrap().is_none());
         for (email, password) in [("a@example.com", "-"), ("-", "secret"), ("", "secret")] {
             assert!(environment(email, password).is_err());
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_unicode_is_never_shown() {
+        for name in [USERNAME_VARIABLE, PASSWORD_VARIABLE] {
+            // The error carries whatever it is given, so plain text shows any leak.
+            let read = Err(VarError::NotUnicode("hunter2".into()));
+            let error = read_variable(name, read).err().unwrap();
+            let shown = format!("{error} {error:#} {error:?}");
+            assert!(shown.contains(name), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
         }
     }
 
